@@ -11,6 +11,7 @@ const FramedStream = require('framed-stream')
 const API = require('./api')
 const methods = require('./methods')
 const constants = require('./constants')
+const pkg = require('./package.json')
 
 const noop = Function.prototype
 
@@ -97,7 +98,11 @@ class PearIPCServer extends ReadyResource {
       if (!this.closing) this._stream.write(data)
     })
     this._stream.on('data', (data) => {
-      this._rpc.recv(data)
+      try {
+        this._rpc.recv(data)
+      } catch (err) {
+        this._stream.destroy(err)
+      }
     })
     this._stream.on('end', () => {
       this._stream.end()
@@ -109,10 +114,29 @@ class PearIPCServer extends ReadyResource {
       _ping: (_, client) => {
         client.clock = constants.HEARBEAT_CLOCK
         return { beat: 'pong' }
-      }
+      },
+      capabilities: () => this._capabilities()
     }
 
     this._register()
+  }
+
+  _capabilities() {
+    return {
+      ipcVersion: pkg.version,
+      methods: this._methods
+        .filter(
+          ({ name }) =>
+            typeof this._handlers[name] === 'function' ||
+            typeof this._internalHandlers?.[name] === 'function'
+        )
+        .map(({ id, name, stream, send }) => ({
+          id,
+          name,
+          stream: !!stream,
+          send: !!send
+        }))
+    }
   }
 
   _createSendMethod(method) {

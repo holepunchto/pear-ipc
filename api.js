@@ -15,6 +15,22 @@ class API extends Internal {
     this.#ipc = ipc
   }
 
+  // soft handshake: resolves null (never rejects) if the server predates it
+  capabilities(method) {
+    let pending = null
+    return () => {
+      if (pending === null) {
+        pending = Promise.resolve()
+          .then(() => method.request({}))
+          .then(
+            (res) => res || null,
+            () => null
+          )
+      }
+      return pending
+    }
+  }
+
   wakeup(method) {
     return (link, storage, appdev, selfwake, startId) =>
       method.request({ args: [link, storage, appdev, selfwake, startId] })
