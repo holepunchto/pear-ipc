@@ -58,7 +58,11 @@ class PearIPCClient extends ReadyResource {
       this._stream.write(data)
     })
     this._stream.on('data', (data) => {
-      this._rpc.recv(data)
+      try {
+        this._rpc.recv(data)
+      } catch (err) {
+        this._stream.destroy(err)
+      }
     })
     this._stream.on('end', () => {
       this._stream.end()
@@ -80,6 +84,12 @@ class PearIPCClient extends ReadyResource {
     } catch {
       /* ignore */
     }
+  }
+
+  async supports(name) {
+    const caps = await this.capabilities()
+    if (!Array.isArray(caps?.methods)) return false
+    return caps.methods.some((method) => method.name === name)
   }
 
   _createSendMethod(method) {

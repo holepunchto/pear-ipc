@@ -250,3 +250,138 @@ test('ipc client clock reaches 0 if client does not respond', async (t) => {
     }
   } // simulate heartbeat failure
 })
+
+test('capabilities reports only implemented handlers', async (t) => {
+  class Handlers {
+    get(params) {
+      return params.result
+    }
+    info() {
+      return new streamx.PassThrough()
+    }
+    shutdown() {}
+  }
+
+  const server = new Server({
+    socketPath,
+    handlers: new Handlers()
+  })
+  t.teardown(() => server.close())
+  const client = new Client({ socketPath, connect: true })
+  await server.ready()
+  await client.ready()
+  t.teardown(() => client.close())
+
+  const caps = await client.capabilities()
+  t.is(caps.ipcVersion, require('./package.json').version)
+  t.alike(
+    caps.methods.find((m) => m.name === 'get'),
+    { id: 37, name: 'get', stream: false, send: false }
+  )
+  t.alike(
+    caps.methods.find((m) => m.name === 'info'),
+    { id: 0, name: 'info', stream: true, send: false }
+  )
+  t.alike(
+    caps.methods.find((m) => m.name === 'shutdown'),
+    { id: 23, name: 'shutdown', stream: false, send: true }
+  )
+  t.alike(
+    caps.methods.find((m) => m.name === 'capabilities'),
+    { id: 62, name: 'capabilities', stream: false, send: false }
+  )
+  t.is(
+    caps.methods.find((m) => m.name === 'presets'),
+    undefined
+  )
+  t.is(
+    caps.methods.find((m) => m.name === 'wakeup'),
+    undefined
+  )
+})
+
+test('capabilities client.supports and deduplicated caching', async (t) => {
+  let calls = 0
+  const server = new Server({
+    socketPath,
+    methods: [
+      { id: 100, name: 'custom' },
+      { id: 101, name: 'declaredOnly' }
+    ],
+    handlers: {
+      custom: () => 'ok',
+      capabilities: (_, srv) => {
+        calls++
+        return srv._capabilities()
+      }
+    }
+  })
+  t.teardown(() => server.close())
+  const client = new Client({
+    socketPath,
+    methods: [
+      { id: 100, name: 'custom' },
+      { id: 101, name: 'declaredOnly' }
+    ],
+    connect: true
+  })
+  await server.ready()
+  await client.ready()
+  t.teardown(() => client.close())
+
+  const results = await Promise.all([
+    client.supports('custom'),
+    client.supports('capabilities'),
+    client.supports('declaredOnly'),
+    client.supports('info'),
+    client.supports('nope')
+  ])
+  t.alike(results, [true, true, false, false, false])
+  t.is(calls, 1)
+})
+
+test('capabilities caches null fallback when server rejects', async (t) => {
+  let calls = 0
+  const server = new Server({
+    socketPath,
+    handlers: {
+      capabilities: () => {
+        calls++
+        throw new Error('Method not found')
+      },
+      get: (params) => params.result
+    }
+  })
+  t.teardown(() => server.close())
+  const client = new Client({ socketPath, connect: true })
+  await server.ready()
+  await client.ready()
+  t.teardown(() => client.close())
+
+  t.is(await client.capabilities(), null)
+  t.is(await client.supports('get'), false)
+  t.is(calls, 1)
+  t.is(await client.get({ result: 'still works' }), 'still works')
+})
+
+test('unknown method id closes client without crashing server', async (t) => {
+  const server = new Server({
+    socketPath,
+    handlers: { get: (params) => params.result }
+  })
+  t.teardown(() => server.close())
+  const badClient = new Client({
+    socketPath,
+    methods: [{ id: 999, name: 'futureMethod' }],
+    connect: true
+  })
+  const goodClient = new Client({ socketPath, connect: true })
+  await server.ready()
+  await badClient.ready()
+  await goodClient.ready()
+  t.teardown(() => badClient.close())
+  t.teardown(() => goodClient.close())
+
+  await t.exception(() => badClient.futureMethod())
+  t.is(await goodClient.get({ result: 'alive' }), 'alive')
+})

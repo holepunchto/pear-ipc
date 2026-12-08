@@ -57,7 +57,8 @@ const methods = [
   { id: 58, name: 'blindRelay', stream: true },
   { id: 59, name: 'relay' },
   { id: 60, name: 'identity', stream: true },
-  { id: 61, name: 'make', stream: true }
+  { id: 61, name: 'make', stream: true },
+  { id: 62, name: 'capabilities' }
 ]
 
 module.exports = methods
