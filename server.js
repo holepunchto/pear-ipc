@@ -2,17 +2,15 @@
 const { isBare, isWindows } = require('which-runtime')
 const Pipe = require('net') // import mapped to bare-pipe, less resolves
 const fs = require('fs')
+const c = require('compact-encoding')
 const streamx = require('streamx')
-const RPC = require('tiny-buffer-rpc')
-const any = require('tiny-buffer-rpc/any')
 const ReadyResource = require('ready-resource')
-const FramedStream = require('framed-stream')
 
+const any = require('./any')
 const API = require('./api')
 const methods = require('./methods')
 const constants = require('./constants')
-
-const noop = Function.prototype
+const { createRPC, createDuplex, createMethod } = require('./rpc')
 
 class PearIPCServer extends ReadyResource {
   #connect = null
@@ -28,6 +26,7 @@ class PearIPCServer extends ReadyResource {
     this._connectTimeout = opts.connectTimeout || constants.CONNECT_TIMEOUT
     this.#connect = opts.connect || null
     this._rpc = null
+    this._commands = new Map()
     this._clients = new Freelist()
     this.clock = constants.HEARBEAT_CLOCK
     this._internalHandlers = null
@@ -91,14 +90,10 @@ class PearIPCServer extends ReadyResource {
 
   _setup(id) {
     this.id = id
-    this._stream = new FramedStream(this._rawStream)
+    this._stream = this._rawStream
 
-    this._rpc = new RPC((data) => {
-      if (!this.closing) this._stream.write(data)
-    })
-    this._stream.on('data', (data) => {
-      this._rpc.recv(data)
-    })
+    this._rpc = createRPC(this._stream, (req) => this._onrequest(req))
+
     this._stream.on('end', () => {
       this._stream.end()
     })
@@ -113,6 +108,42 @@ class PearIPCServer extends ReadyResource {
     }
 
     this._register()
+  }
+
+  async _onrequest(req) {
+    const entry = this._commands.get(req.command)
+
+    if (req.id === undefined) {
+      if (!entry) return
+      try {
+        const params = c.decode(any, req.data)
+        if (entry.fn) {
+          await entry.fn.call(this._handlers, params, this)
+        } else {
+          await this._unhandled(entry.def, params)
+        }
+      } catch {
+        // Fire-and-forget events have no reply channel
+      }
+      return
+    }
+
+    if (!entry) {
+      throw new Error('Method not found: ' + req.command)
+    }
+
+    if (entry.def.stream) {
+      const rx = req.createRequestStream()
+      const tx = req.createResponseStream()
+      const stream = createDuplex(rx, tx)
+      return entry.onstream(stream)
+    }
+
+    const params = c.decode(any, req.data)
+    const result = await (entry.fn
+      ? entry.fn.call(this._handlers, params, this)
+      : this._unhandled(entry.def, params))
+    req.reply(c.encode(any, result))
   }
 
   _createSendMethod(method) {
@@ -147,9 +178,14 @@ class PearIPCServer extends ReadyResource {
   }
 
   _register() {
+    this._commands.clear()
     for (const { id, ...def } of this._methods) {
       if (constants.ILLEGAL_METHODS.has(def.name)) {
         throw new Error('Illegal Method: ' + def.name)
+      }
+      const commandId = +id
+      if (this._commands.has(commandId)) {
+        throw new Error('Handler for this ID already exists')
       }
       const fn =
         this._handlers[def.name] || this._internalHandlers?.[def.name] || null
@@ -159,21 +195,17 @@ class PearIPCServer extends ReadyResource {
           ? () => callHandler
           : this._createMethod(def)
 
+      this._commands.set(commandId, {
+        id: commandId,
+        def,
+        fn,
+        onstream: def.stream
+          ? this._createOnStream(fn, (params) => this._unhandled(def, params))
+          : null
+      })
+
       this[def.name] = api(
-        this._rpc.register(+id, {
-          request: any,
-          response: any,
-          onrequest: def.stream
-            ? null
-            : (params) => {
-                return fn
-                  ? fn.call(this._handlers, params, this)
-                  : this._unhandled(def, params)
-              },
-          onstream: def.stream
-            ? this._createOnStream(fn, (params) => this._unhandled(def, params))
-            : null
-        }),
+        createMethod(() => this._rpc, commandId),
         this
       )
     }
@@ -223,7 +255,6 @@ class PearIPCServer extends ReadyResource {
         client.clock--
       }
     }, constants.HEARTBEAT_INTERVAL)
-    this._rpc = new RPC(noop)
     this._register()
   }
 

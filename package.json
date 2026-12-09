@@ -11,9 +11,11 @@
     "test:bare": "brittle-bare --coverage test.js"
   },
   "files": [
+    "any.js",
     "api.js",
     "index.js",
     "methods.js",
+    "rpc.js",
     "server.js",
     "client.js",
     "constants.js"
@@ -22,16 +24,17 @@
   "author": "Holepunch",
   "license": "Apache-2.0",
   "dependencies": {
+    "b4a": "^1.6.6",
     "bare-fs": "^4.0.1",
     "bare-os": "^3.2.0",
     "bare-path": "^3.0.0",
     "bare-pipe": "^4.0.5",
-    "framed-stream": "^1.0.1",
+    "bare-rpc": "^1.3.8",
+    "compact-encoding": "^3.0.0",
     "fs-native-extensions": "^1.2.7",
     "fs-native-lock": "^1.1.0",
     "ready-resource": "^1.0.3",
     "streamx": "^2.16.1",
-    "tiny-buffer-rpc": "^2.2.0",
     "which-runtime": "^1.2.0"
   },
   "imports": {
