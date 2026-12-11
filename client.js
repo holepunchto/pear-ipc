@@ -1,14 +1,12 @@
 'use strict'
 const { isBare } = require('which-runtime')
 const Pipe = require('net') // import mapped to bare-pipe, less resolves
-const RPC = require('tiny-buffer-rpc')
-const any = require('tiny-buffer-rpc/any')
 const ReadyResource = require('ready-resource')
-const FramedStream = require('framed-stream')
 
 const API = require('./api')
 const methods = require('./methods')
 const constants = require('./constants')
+const { createRPC, createMethod } = require('./rpc')
 
 class PearIPCClient extends ReadyResource {
   #connect = null
@@ -52,14 +50,10 @@ class PearIPCClient extends ReadyResource {
   }
 
   _setup() {
-    this._stream = new FramedStream(this._rawStream)
+    this._stream = this._rawStream
 
-    this._rpc = new RPC((data) => {
-      this._stream.write(data)
-    })
-    this._stream.on('data', (data) => {
-      this._rpc.recv(data)
-    })
+    this._rpc = createRPC(this._stream)
+
     this._stream.on('end', () => {
       this._stream.end()
     })
@@ -114,18 +108,21 @@ class PearIPCClient extends ReadyResource {
   }
 
   _register() {
+    const seen = new Set()
     for (const { id, ...def } of this._methods) {
       if (constants.ILLEGAL_METHODS.has(def.name)) {
         throw new Error('Illegal Method: ' + def.name)
       }
+      const commandId = +id
+      if (seen.has(commandId)) {
+        throw new Error('Handler for this ID already exists')
+      }
+      seen.add(commandId)
       const api =
         this._api[def.name]?.bind(this._api) || this._createMethod(def)
 
       this[def.name] = api(
-        this._rpc.register(+id, {
-          request: any,
-          response: any
-        }),
+        createMethod(() => this._rpc, commandId),
         this
       )
     }
@@ -211,7 +208,6 @@ class PearIPCClient extends ReadyResource {
       this._rawStream = null
       this._stream = null
     }
-    this._rpc.destroy()
   }
 }
 

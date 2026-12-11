@@ -1,8 +1,11 @@
 'use strict'
 const { isWindows } = require('which-runtime')
 const test = require('brittle')
+const b4a = require('b4a')
+const c = require('compact-encoding')
 const streamx = require('streamx')
 const { Server, Client } = require('.')
+const any = require('./any')
 
 const socketPath = isWindows ? '\\\\.\\pipe\\pear-ipc-test-pipe' : 'test.sock'
 
@@ -249,4 +252,243 @@ test('ipc client clock reaches 0 if client does not respond', async (t) => {
       t.pass()
     }
   } // simulate heartbeat failure
+})
+
+test('ipc send and shutdown', async (t) => {
+  t.plan(3)
+  let resolveNotify
+  const notified = new Promise((resolve) => {
+    resolveNotify = resolve
+  })
+  let resolveShutdown
+  const shutDown = new Promise((resolve) => {
+    resolveShutdown = resolve
+  })
+
+  const customMethods = [{ id: 100, name: 'notify', send: true }]
+  const server = new Server({
+    socketPath,
+    methods: customMethods,
+    handlers: {
+      notify: (params) => {
+        resolveNotify(params)
+      },
+      get: (params) => params.result,
+      shutdown: () => {
+        resolveShutdown(true)
+      }
+    }
+  })
+  t.teardown(() => server.close())
+
+  const client = new Client({
+    socketPath,
+    methods: customMethods,
+    connect: true
+  })
+  t.teardown(() => client.close())
+
+  await server.ready()
+  await client.ready()
+
+  client.notify({ ok: true })
+  t.alike(await notified, { ok: true })
+  t.is(await client.get({ result: 'after-send' }), 'after-send')
+
+  await client.shutdown()
+  t.is(await shutDown, true)
+})
+
+test('ipc request error preserves connection', async (t) => {
+  t.plan(3)
+  const server = new Server({
+    socketPath,
+    handlers: {
+      get: (params) => {
+        if (params.fail) {
+          const err = new Error('boom')
+          err.code = 'ERR_BOOM'
+          throw err
+        }
+        return params.result
+      }
+    }
+  })
+  t.teardown(() => server.close())
+
+  const client = new Client({
+    socketPath,
+    connect: true
+  })
+  t.teardown(() => client.close())
+
+  await server.ready()
+  await client.ready()
+
+  try {
+    await client.get({ fail: true })
+    t.fail('expected rejection')
+  } catch (err) {
+    t.is(err.message, 'boom')
+    t.is(err.code, 'ERR_BOOM')
+  }
+
+  t.is(await client.get({ result: 'recovered' }), 'recovered')
+})
+
+test('ipc stream async iterable', async (t) => {
+  t.plan(1)
+  const server = new Server({
+    socketPath,
+    handlers: {
+      messages: async function* (params) {
+        yield params.prefix + '-1'
+        yield params.prefix + '-2'
+        yield params.prefix + '-3'
+      }
+    }
+  })
+  t.teardown(() => server.close())
+
+  const client = new Client({
+    socketPath,
+    connect: true
+  })
+  t.teardown(() => client.close())
+
+  await server.ready()
+  await client.ready()
+
+  const received = []
+  for await (const chunk of client.messages({ prefix: 'msg' })) {
+    received.push(chunk)
+  }
+  t.alike(received, ['msg-1', 'msg-2', 'msg-3'])
+})
+
+test('ipc stream error preserves connection', async (t) => {
+  t.plan(5)
+  const server = new Server({
+    socketPath,
+    handlers: {
+      messages: (params) => {
+        if (params.throwSync) {
+          const err = new Error('stream-sync-fail')
+          err.code = 'ERR_STREAM_SYNC'
+          throw err
+        }
+        const src = new streamx.PassThrough()
+        setImmediate(() => {
+          const err = new Error('stream-fail')
+          err.code = 'ERR_STREAM_FAIL'
+          src.destroy(err)
+        })
+        return src
+      },
+      get: (params) => params.result
+    }
+  })
+  t.teardown(() => server.close())
+
+  const client = new Client({
+    socketPath,
+    connect: true
+  })
+  t.teardown(() => client.close())
+
+  await server.ready()
+  await client.ready()
+
+  try {
+    for await (const data of client.messages({ throwSync: true })) {
+      t.fail('unexpected data: ' + data)
+    }
+    t.fail('expected stream error')
+  } catch (err) {
+    t.is(err.message, 'stream-sync-fail')
+    t.is(err.code, 'ERR_STREAM_SYNC')
+  }
+
+  try {
+    for await (const data of client.messages({ throwSync: false })) {
+      t.fail('unexpected data: ' + data)
+    }
+    t.fail('expected stream error')
+  } catch (err) {
+    t.is(err.message, 'stream-fail')
+    t.is(err.code, 'ERR_STREAM_FAIL')
+  }
+
+  t.is(await client.get({ result: 'still-up' }), 'still-up')
+})
+
+test('ipc unknown methods (request, send, stream) keep connection alive', async (t) => {
+  t.plan(3)
+  const server = new Server({
+    socketPath,
+    handlers: {
+      get: (params) => params.result
+    }
+  })
+  t.teardown(() => server.close())
+
+  const client = new Client({
+    socketPath,
+    connect: true,
+    methods: [
+      { id: 200, name: 'unknownReq' },
+      { id: 201, name: 'unknownSend', send: true },
+      { id: 202, name: 'unknownStream', stream: true }
+    ]
+  })
+  t.teardown(() => client.close())
+
+  await server.ready()
+  await client.ready()
+
+  await t.exception(() => client.unknownReq({ a: 1 }), /Method not found: 200/)
+
+  client.unknownSend({ a: 1 })
+
+  try {
+    for await (const data of client.unknownStream({ a: 1 })) {
+      t.fail('unexpected data: ' + data)
+    }
+    t.fail('expected unknown stream error')
+  } catch (err) {
+    t.ok(/Method not found: 202/.test(err.message))
+  }
+
+  t.is(await client.get({ result: 'alive' }), 'alive')
+})
+
+test('any codec round-trip', (t) => {
+  const values = [
+    null,
+    undefined,
+    true,
+    false,
+    0,
+    42,
+    -42,
+    Number.MAX_SAFE_INTEGER,
+    -(2 ** 52),
+    -(2 ** 52) - 1,
+    Number.MIN_SAFE_INTEGER,
+    3.14159,
+    1e25,
+    '',
+    'hello',
+    b4a.from([1, 2, 3, 4]),
+    [1, 'two', null, undefined, { nested: [true, -99, b4a.from('buf')] }],
+    { a: 1, b: 'two', c: undefined, d: null, e: { f: [0.5, false] } }
+  ]
+
+  for (const val of values) {
+    const encoded = c.encode(any, val)
+    const decoded = c.decode(any, encoded)
+    t.alike(decoded, val)
+  }
+
+  t.exception(() => c.encode(any, () => {}), /Unsupported type/)
 })
