@@ -367,11 +367,16 @@ test('ipc stream async iterable', async (t) => {
 })
 
 test('ipc stream error preserves connection', async (t) => {
-  t.plan(3)
+  t.plan(5)
   const server = new Server({
     socketPath,
     handlers: {
-      messages: () => {
+      messages: (params) => {
+        if (params.throwSync) {
+          const err = new Error('stream-sync-fail')
+          err.code = 'ERR_STREAM_SYNC'
+          throw err
+        }
         const src = new streamx.PassThrough()
         setImmediate(() => {
           const err = new Error('stream-fail')
@@ -395,7 +400,17 @@ test('ipc stream error preserves connection', async (t) => {
   await client.ready()
 
   try {
-    for await (const data of client.messages({})) {
+    for await (const data of client.messages({ throwSync: true })) {
+      t.fail('unexpected data: ' + data)
+    }
+    t.fail('expected stream error')
+  } catch (err) {
+    t.is(err.message, 'stream-sync-fail')
+    t.is(err.code, 'ERR_STREAM_SYNC')
+  }
+
+  try {
+    for await (const data of client.messages({ throwSync: false })) {
       t.fail('unexpected data: ' + data)
     }
     t.fail('expected stream error')

@@ -218,19 +218,24 @@ class PearIPCServer extends ReadyResource {
       stream.on('error', (err) => console.log(err))
       try {
         for await (const params of stream) {
-          const src = fn.call(this._handlers, params, this)
-          const isStream = streamx.isStream(src)
-          if (isStream) {
-            streamx.pipeline(src, stream)
-            if (typeof this._onpipeline === 'function') {
-              this._onpipeline(src, stream)
+          try {
+            const src = fn.call(this._handlers, params, this)
+            const isStream = streamx.isStream(src)
+            if (isStream) {
+              streamx.pipeline(src, stream)
+              if (typeof this._onpipeline === 'function') {
+                this._onpipeline(src, stream)
+              }
+            } else {
+              if (typeof this._onpipeline === 'function') {
+                this._onpipeline(src, stream)
+              }
+              for await (const data of src) stream.write(data)
+              stream.end()
             }
-          } else {
-            if (typeof this._onpipeline === 'function') {
-              this._onpipeline(src, stream)
-            }
-            for await (const data of src) stream.write(data)
-            stream.end()
+          } catch (err) {
+            stream.destroy(err)
+            return
           }
         }
       } catch (err) {
