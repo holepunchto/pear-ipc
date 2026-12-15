@@ -2,10 +2,8 @@
 const { isWindows } = require('which-runtime')
 const test = require('brittle')
 const b4a = require('b4a')
-const c = require('compact-encoding')
 const streamx = require('streamx')
 const { Server, Client } = require('.')
-const any = require('./any')
 
 const socketPath = isWindows ? '\\\\.\\pipe\\pear-ipc-test-pipe' : 'test.sock'
 
@@ -255,7 +253,7 @@ test('ipc client clock reaches 0 if client does not respond', async (t) => {
 })
 
 test('ipc send and shutdown', async (t) => {
-  t.plan(4)
+  t.plan(5)
   let handledStreamEvent = false
   let resolveNotify
   const notified = new Promise((resolve) => {
@@ -279,8 +277,8 @@ test('ipc send and shutdown', async (t) => {
         return []
       },
       get: (params) => params.result,
-      shutdown: () => {
-        resolveShutdown(true)
+      shutdown: (params) => {
+        resolveShutdown(params)
       }
     }
   })
@@ -306,7 +304,8 @@ test('ipc send and shutdown', async (t) => {
   t.is(handledStreamEvent, false, 'events do not invoke stream-only handlers')
 
   await client.shutdown()
-  t.is(await shutDown, true)
+  t.is(await shutDown, null, 'no-arg shutdown reaches the handler as null')
+  t.is(client.closed, true)
 })
 
 test('ipc request error preserves connection', async (t) => {
@@ -467,10 +466,24 @@ test('ipc unknown methods (request, send, stream) keep connection alive', async 
   t.is(await client.get({ result: 'alive' }), 'alive')
 })
 
-test('any codec round-trip', (t) => {
+test('ipc request/reply with compact-encoding any values', async (t) => {
+  const server = new Server({
+    socketPath,
+    handlers: { get: (params) => (params === 'no result' ? undefined : params) }
+  })
+  t.teardown(() => server.close())
+
+  const client = new Client({
+    socketPath,
+    connect: true,
+    api: { get: (method) => (params) => method.request(params) }
+  })
+  t.teardown(() => client.close())
+
+  await server.ready()
+  await client.ready()
+
   const values = [
-    null,
-    undefined,
     true,
     false,
     0,
@@ -481,16 +494,32 @@ test('any codec round-trip', (t) => {
     3.14159,
     '',
     'hello',
-    b4a.from([1, 2, 3, 4]),
-    [1, 'two', null, undefined, { nested: [true, -99, b4a.from('buf')] }],
-    { a: 1, b: 'two', c: undefined, d: null, e: { f: [0.5, false] } }
+    b4a.from([1, 2, 3, 4])
   ]
+  for (const value of values) t.alike(await client.get(value), value)
 
-  for (const val of values) {
-    const encoded = c.encode(any, val)
-    const decoded = c.decode(any, encoded)
-    t.alike(decoded, val)
-  }
+  t.is(await client.get(null), null)
+  t.is(await client.get(undefined), null, 'undefined request decodes as null')
+  t.is(await client.get('no result'), null, 'undefined reply decodes as null')
 
-  t.exception(() => c.encode(any, () => {}), /Unsupported type/)
+  const nested = { values: [true, -99, b4a.from('buf')] }
+  t.alike(await client.get([1, 'two', null, undefined, nested]), [
+    1,
+    'two',
+    null,
+    null,
+    nested
+  ])
+  t.alike(
+    await client.get({
+      a: 1,
+      b: 'two',
+      c: undefined,
+      d: null,
+      e: { f: [0.5, false] }
+    }),
+    { a: 1, b: 'two', c: null, d: null, e: { f: [0.5, false] } }
+  )
+
+  await t.exception(() => client.get(() => {}), /Unsupported type/)
 })

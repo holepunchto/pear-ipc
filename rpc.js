@@ -2,7 +2,6 @@
 const c = require('compact-encoding')
 const streamx = require('streamx')
 const RPC = require('bare-rpc')
-const any = require('./any')
 
 function createTransport(stream) {
   return {
@@ -51,7 +50,7 @@ function createDuplex(rx, tx) {
       }
       let encoded
       try {
-        encoded = c.encode(any, data)
+        encoded = c.encode(c.any, data)
       } catch (err) {
         cb(err)
         return
@@ -86,7 +85,7 @@ function createDuplex(rx, tx) {
   rx.on('data', (buf) => {
     let value
     try {
-      value = c.decode(any, buf)
+      value = c.decode(c.any, buf)
     } catch (err) {
       duplex.destroy(err)
       return
@@ -128,15 +127,15 @@ function createMethod(getRpc, id) {
       const rpc = getRpc()
       if (!rpc) throw new Error('RPC not ready')
       const req = rpc.request(id)
-      req.send(c.encode(any, params))
+      req.send(c.encode(c.any, params))
       const data = await req.reply()
-      return c.decode(any, data)
+      return c.decode(c.any, data)
     },
     send(params) {
       const rpc = getRpc()
       if (!rpc) return
       const ev = rpc.event(id)
-      ev.send(c.encode(any, params))
+      ev.send(c.encode(c.any, params))
     },
     createRequestStream() {
       const rpc = getRpc()

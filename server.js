@@ -6,7 +6,6 @@ const c = require('compact-encoding')
 const streamx = require('streamx')
 const ReadyResource = require('ready-resource')
 
-const any = require('./any')
 const API = require('./api')
 const methods = require('./methods')
 const constants = require('./constants')
@@ -116,7 +115,7 @@ class PearIPCServer extends ReadyResource {
     if (req.id === undefined) {
       if (!entry || entry.def.stream) return
       try {
-        const params = c.decode(any, req.data)
+        const params = c.decode(c.any, req.data)
         if (entry.fn) {
           await entry.fn.call(this._handlers, params, this)
         } else {
@@ -139,11 +138,11 @@ class PearIPCServer extends ReadyResource {
       return entry.onstream(stream)
     }
 
-    const params = c.decode(any, req.data)
+    const params = c.decode(c.any, req.data)
     const result = await (entry.fn
       ? entry.fn.call(this._handlers, params, this)
       : this._unhandled(entry.def, params))
-    req.reply(c.encode(any, result))
+    req.reply(c.encode(c.any, result))
   }
 
   _createSendMethod(method) {
