@@ -2,8 +2,8 @@
 
 class Internal {
   _pinging = true
-  _ping(method) {
-    return () => this._pinging && method.request({ beat: 'ping' })
+  _ping(request) {
+    return () => this._pinging && request({ beat: 'ping' })
   }
 }
 
@@ -15,16 +15,16 @@ class API extends Internal {
     this.#ipc = ipc
   }
 
-  wakeup(method) {
+  wakeup(request) {
     return (link, storage, appdev, selfwake, startId) =>
-      method.request({ args: [link, storage, appdev, selfwake, startId] })
+      request({ args: [link, storage, appdev, selfwake, startId] })
   }
 
-  shutdown(method) {
+  shutdown(send) {
     return async () => {
       if (this.#ipc.closed || this.#ipc.closing) return
       this._pinging = false
-      method.send()
+      send()
       await this.#ipc.close()
     }
   }

@@ -2,17 +2,15 @@
 const { isBare, isWindows } = require('which-runtime')
 const Pipe = require('net') // import mapped to bare-pipe, less resolves
 const fs = require('fs')
+const c = require('compact-encoding')
 const streamx = require('streamx')
-const RPC = require('tiny-buffer-rpc')
-const any = require('tiny-buffer-rpc/any')
 const ReadyResource = require('ready-resource')
-const FramedStream = require('framed-stream')
 
+const any = require('./any')
 const API = require('./api')
 const methods = require('./methods')
 const constants = require('./constants')
-
-const noop = Function.prototype
+const { createRPC, decodeStream, encodeStream } = require('./rpc')
 
 class PearIPCServer extends ReadyResource {
   #connect = null
@@ -28,6 +26,7 @@ class PearIPCServer extends ReadyResource {
     this._connectTimeout = opts.connectTimeout || constants.CONNECT_TIMEOUT
     this.#connect = opts.connect || null
     this._rpc = null
+    this._commands = new Map()
     this._clients = new Freelist()
     this.clock = constants.HEARBEAT_CLOCK
     this._internalHandlers = null
@@ -91,14 +90,10 @@ class PearIPCServer extends ReadyResource {
 
   _setup(id) {
     this.id = id
-    this._stream = new FramedStream(this._rawStream)
+    this._stream = this._rawStream
 
-    this._rpc = new RPC((data) => {
-      if (!this.closing) this._stream.write(data)
-    })
-    this._stream.on('data', (data) => {
-      this._rpc.recv(data)
-    })
+    this._rpc = createRPC(this._stream, (req) => this._onrequest(req))
+
     this._stream.on('end', () => {
       this._stream.end()
     })
@@ -115,22 +110,63 @@ class PearIPCServer extends ReadyResource {
     this._register()
   }
 
-  _createSendMethod(method) {
-    return (params = {}) => method.send(params)
+  async _onrequest(req) {
+    const entry = this._commands.get(req.command)
+
+    if (req.id === undefined) {
+      if (!entry) return
+      try {
+        const params = c.decode(any, req.data)
+        if (entry.fn) {
+          await entry.fn.call(this._handlers, params, this)
+        } else {
+          await this._unhandled(entry.def, params)
+        }
+      } catch {
+        // Fire-and-forget events have no reply channel
+      }
+      return
+    }
+
+    if (!entry) {
+      throw new Error('Method not found: ' + req.command)
+    }
+
+    const params = c.decode(any, req.data)
+
+    if (entry.def.stream) {
+      const dst = encodeStream(req.createResponseStream())
+      return entry.onstream(params, dst)
+    }
+
+    const result = await (entry.fn
+      ? entry.fn.call(this._handlers, params, this)
+      : this._unhandled(entry.def, params))
+    req.reply(c.encode(any, result))
   }
 
-  _createRequestMethod(method) {
-    return (params = {}) => method.request(params)
-  }
-
-  _createStreamMethod(method) {
+  _createSendMethod(id) {
     return (params = {}) => {
-      const stream = method.createRequestStream()
-      stream.on('end', () => {
-        stream.end()
-      })
-      stream.write(params)
-      return stream
+      if (!this._rpc) return
+      this._rpc.event(id).send(c.encode(any, params))
+    }
+  }
+
+  _createRequestMethod(id) {
+    return async (params = {}) => {
+      if (!this._rpc) throw new Error('RPC not ready')
+      const req = this._rpc.request(id)
+      req.send(c.encode(any, params))
+      return c.decode(any, await req.reply())
+    }
+  }
+
+  _createStreamMethod(id) {
+    return (params = {}) => {
+      if (!this._rpc) throw new Error('RPC not ready')
+      const req = this._rpc.request(id)
+      req.send(c.encode(any, params))
+      return decodeStream(req.createResponseStream())
     }
   }
 
@@ -147,62 +183,59 @@ class PearIPCServer extends ReadyResource {
   }
 
   _register() {
+    this._commands.clear()
     for (const { id, ...def } of this._methods) {
       if (constants.ILLEGAL_METHODS.has(def.name)) {
         throw new Error('Illegal Method: ' + def.name)
       }
+      const commandId = +id
+      if (this._commands.has(commandId)) {
+        throw new Error('Handler for this ID already exists')
+      }
       const fn =
         this._handlers[def.name] || this._internalHandlers?.[def.name] || null
       const callHandler = (params = {}) => fn.call(this._handlers, params, this)
-      const api =
-        this._api[def.name]?.bind(this._api) || fn
-          ? () => callHandler
-          : this._createMethod(def)
+      const defaultMethod = this._createMethod(def).call(this, commandId)
+      const api = this._api[def.name]?.bind(this._api)
 
-      this[def.name] = api(
-        this._rpc.register(+id, {
-          request: any,
-          response: any,
-          onrequest: def.stream
-            ? null
-            : (params) => {
-                return fn
-                  ? fn.call(this._handlers, params, this)
-                  : this._unhandled(def, params)
-              },
-          onstream: def.stream
-            ? this._createOnStream(fn, (params) => this._unhandled(def, params))
-            : null
-        }),
-        this
-      )
+      this._commands.set(commandId, {
+        id: commandId,
+        def,
+        fn,
+        onstream: def.stream
+          ? this._createOnStream(fn, (params) => this._unhandled(def, params))
+          : null
+      })
+
+      this[def.name] = fn
+        ? callHandler
+        : api
+          ? api(defaultMethod, this)
+          : defaultMethod
     }
   }
 
   _createOnStream(fn, unhandled) {
     if (fn === null) fn = unhandled
-    return async (stream) => {
-      stream.on('end', () => stream.end())
-      stream.on('error', (err) => console.log(err))
+    return async (params, dst) => {
+      dst.on('error', (err) => console.log(err))
       try {
-        for await (const params of stream) {
-          const src = fn.call(this._handlers, params, this)
-          const isStream = streamx.isStream(src)
-          if (isStream) {
-            streamx.pipeline(src, stream)
-            if (typeof this._onpipeline === 'function') {
-              this._onpipeline(src, stream)
-            }
-          } else {
-            if (typeof this._onpipeline === 'function') {
-              this._onpipeline(src, stream)
-            }
-            for await (const data of src) stream.write(data)
-            stream.end()
+        const src = fn.call(this._handlers, params, this)
+        const isStream = streamx.isStream(src)
+        if (isStream) {
+          streamx.pipeline(src, dst)
+          if (typeof this._onpipeline === 'function') {
+            this._onpipeline(src, dst)
           }
+        } else {
+          if (typeof this._onpipeline === 'function') {
+            this._onpipeline(src, dst)
+          }
+          for await (const data of src) dst.write(data)
+          dst.end()
         }
       } catch (err) {
-        stream.destroy(err)
+        dst.destroy(err)
       }
     }
   }
@@ -223,7 +256,6 @@ class PearIPCServer extends ReadyResource {
         client.clock--
       }
     }, constants.HEARTBEAT_INTERVAL)
-    this._rpc = new RPC(noop)
     this._register()
   }
 

@@ -1,14 +1,14 @@
 'use strict'
 const { isBare } = require('which-runtime')
 const Pipe = require('net') // import mapped to bare-pipe, less resolves
-const RPC = require('tiny-buffer-rpc')
-const any = require('tiny-buffer-rpc/any')
+const c = require('compact-encoding')
 const ReadyResource = require('ready-resource')
-const FramedStream = require('framed-stream')
 
+const any = require('./any')
 const API = require('./api')
 const methods = require('./methods')
 const constants = require('./constants')
+const { createRPC, decodeStream } = require('./rpc')
 
 class PearIPCClient extends ReadyResource {
   #connect = null
@@ -52,14 +52,10 @@ class PearIPCClient extends ReadyResource {
   }
 
   _setup() {
-    this._stream = new FramedStream(this._rawStream)
+    this._stream = this._rawStream
 
-    this._rpc = new RPC((data) => {
-      this._stream.write(data)
-    })
-    this._stream.on('data', (data) => {
-      this._rpc.recv(data)
-    })
+    this._rpc = createRPC(this._stream)
+
     this._stream.on('end', () => {
       this._stream.end()
     })
@@ -82,22 +78,28 @@ class PearIPCClient extends ReadyResource {
     }
   }
 
-  _createSendMethod(method) {
-    return (params = {}) => method.send(params)
-  }
-
-  _createRequestMethod(method) {
-    return (params = {}) => method.request(params)
-  }
-
-  _createStreamMethod(method) {
+  _createSendMethod(id) {
     return (params = {}) => {
-      const stream = method.createRequestStream()
-      stream.on('end', () => {
-        stream.end()
-      })
-      stream.write(params)
-      return stream
+      if (!this._rpc) return
+      this._rpc.event(id).send(c.encode(any, params))
+    }
+  }
+
+  _createRequestMethod(id) {
+    return async (params = {}) => {
+      if (!this._rpc) throw new Error('RPC not ready')
+      const req = this._rpc.request(id)
+      req.send(c.encode(any, params))
+      return c.decode(any, await req.reply())
+    }
+  }
+
+  _createStreamMethod(id) {
+    return (params = {}) => {
+      if (!this._rpc) throw new Error('RPC not ready')
+      const req = this._rpc.request(id)
+      req.send(c.encode(any, params))
+      return decodeStream(req.createResponseStream())
     }
   }
 
@@ -114,20 +116,20 @@ class PearIPCClient extends ReadyResource {
   }
 
   _register() {
+    const seen = new Set()
     for (const { id, ...def } of this._methods) {
       if (constants.ILLEGAL_METHODS.has(def.name)) {
         throw new Error('Illegal Method: ' + def.name)
       }
-      const api =
-        this._api[def.name]?.bind(this._api) || this._createMethod(def)
+      const commandId = +id
+      if (seen.has(commandId)) {
+        throw new Error('Handler for this ID already exists')
+      }
+      seen.add(commandId)
+      const defaultMethod = this._createMethod(def).call(this, commandId)
+      const api = this._api[def.name]?.bind(this._api)
 
-      this[def.name] = api(
-        this._rpc.register(+id, {
-          request: any,
-          response: any
-        }),
-        this
-      )
+      this[def.name] = api ? api(defaultMethod, this) : defaultMethod
     }
   }
 
@@ -211,7 +213,6 @@ class PearIPCClient extends ReadyResource {
       this._rawStream = null
       this._stream = null
     }
-    this._rpc.destroy()
   }
 }
 
