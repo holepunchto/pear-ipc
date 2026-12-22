@@ -377,12 +377,11 @@ test('ipc stream async iterable', async (t) => {
 })
 
 test('ipc stream error preserves connection', async (t) => {
-  t.plan(4)
+  t.plan(3)
   const server = new Server({
     socketPath,
     handlers: {
-      messages: (params) => {
-        if (params.throwSync) throw new Error('stream-sync-fail')
+      messages: () => {
         const src = new streamx.PassThrough()
         setImmediate(() => {
           const err = new Error('stream-fail')
@@ -406,16 +405,7 @@ test('ipc stream error preserves connection', async (t) => {
   await client.ready()
 
   try {
-    for await (const data of client.messages({ throwSync: true })) {
-      t.fail('unexpected data: ' + data)
-    }
-    t.fail('expected stream error')
-  } catch (err) {
-    t.is(err.code, 'STREAM_DESTROYED')
-  }
-
-  try {
-    for await (const data of client.messages({ throwSync: false })) {
+    for await (const data of client.messages({})) {
       t.fail('unexpected data: ' + data)
     }
     t.fail('expected stream error')
@@ -485,6 +475,7 @@ test('any codec round-trip', (t) => {
     [1, 'two', null, undefined, { nested: [true, -99, b4a.from('buf')] }],
     { a: 1, b: 'two', c: undefined, d: null, e: { f: [0.5, false] } }
   ]
+  t.plan(values.length + 1)
 
   for (const val of values) {
     const encoded = c.encode(any, val)

@@ -4,8 +4,8 @@ const streamx = require('streamx')
 const RPC = require('bare-rpc')
 const any = require('./any')
 
-function createTransport(stream) {
-  return {
+function createRPC(stream, onrequest) {
+  const transportStream = {
     get destroying() {
       return Boolean(stream.destroying || stream.destroyed)
     },
@@ -14,13 +14,7 @@ function createTransport(stream) {
       return this
     },
     write(chunk) {
-      if (
-        stream.destroying ||
-        stream.destroyed ||
-        stream.writableEnded ||
-        streamx.isFinishing(stream) ||
-        streamx.isFinished(stream)
-      ) {
+      if (stream.writableEnded || streamx.isFinishing(stream)) {
         return true
       }
       return stream.write(chunk)
@@ -29,10 +23,8 @@ function createTransport(stream) {
       return stream.destroy(err)
     }
   }
-}
 
-function createRPC(stream, onrequest) {
-  return new RPC(createTransport(stream), onrequest)
+  return new RPC(transportStream, onrequest)
 }
 
 function createDuplex(rx, tx) {
@@ -45,7 +37,7 @@ function createDuplex(rx, tx) {
       cb(null)
     },
     write(data, cb) {
-      if (tx.destroying || tx.destroyed) {
+      if (tx.destroying) {
         cb(streamx.getStreamError(tx))
         return
       }
@@ -59,7 +51,7 @@ function createDuplex(rx, tx) {
       tx.write(encoded, cb)
     },
     final(cb) {
-      if (tx.destroyed || txFinished) {
+      if (tx.destroying || txFinished) {
         cb(null)
         return
       }
@@ -77,8 +69,8 @@ function createDuplex(rx, tx) {
     },
     destroy(cb) {
       const err = streamx.getStreamError(duplex)
-      if (!rx.destroyed) rx.destroy(err)
-      if (!tx.destroyed) tx.destroy(err)
+      if (!rx.destroying) rx.destroy(err)
+      if (!tx.destroying) tx.destroy(err)
       cb(null)
     }
   })
@@ -104,7 +96,7 @@ function createDuplex(rx, tx) {
   })
 
   rx.on('close', () => {
-    if (!rxEnded && !duplex.destroyed) duplex.destroy()
+    if (!rxEnded && !duplex.destroying) duplex.destroy()
   })
 
   tx.on('finish', () => {
@@ -116,16 +108,15 @@ function createDuplex(rx, tx) {
   })
 
   tx.on('close', () => {
-    if (!txFinished && !duplex.destroyed) duplex.destroy()
+    if (!txFinished && !duplex.destroying) duplex.destroy()
   })
 
   return duplex
 }
 
-function createMethod(getRpc, id) {
+function createMethod(rpc, id) {
   return {
     async request(params) {
-      const rpc = getRpc()
       if (!rpc) throw new Error('RPC not ready')
       const req = rpc.request(id)
       req.send(c.encode(any, params))
@@ -133,13 +124,11 @@ function createMethod(getRpc, id) {
       return c.decode(any, data)
     },
     send(params) {
-      const rpc = getRpc()
       if (!rpc) return
       const ev = rpc.event(id)
       ev.send(c.encode(any, params))
     },
     createRequestStream() {
-      const rpc = getRpc()
       if (!rpc) throw new Error('RPC not ready')
       const req = rpc.request(id)
       const tx = req.createRequestStream()

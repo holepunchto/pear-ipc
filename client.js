@@ -121,10 +121,7 @@ class PearIPCClient extends ReadyResource {
       const api =
         this._api[def.name]?.bind(this._api) || this._createMethod(def)
 
-      this[def.name] = api(
-        createMethod(() => this._rpc, commandId),
-        this
-      )
+      this[def.name] = api(createMethod(this._rpc, commandId), this)
     }
   }
 

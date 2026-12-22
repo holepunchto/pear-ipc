@@ -117,11 +117,9 @@ class PearIPCServer extends ReadyResource {
       if (!entry || entry.def.stream) return
       try {
         const params = c.decode(any, req.data)
-        if (entry.fn) {
-          await entry.fn.call(this._handlers, params, this)
-        } else {
-          await this._unhandled(entry.def, params)
-        }
+        await (entry.fn
+          ? entry.fn.call(this._handlers, params, this)
+          : this._unhandled(entry.def, params))
       } catch {
         // Fire-and-forget events have no reply channel
       }
@@ -178,7 +176,6 @@ class PearIPCServer extends ReadyResource {
   }
 
   _register() {
-    this._commands.clear()
     for (const { id, ...def } of this._methods) {
       if (constants.ILLEGAL_METHODS.has(def.name)) {
         throw new Error('Illegal Method: ' + def.name)
@@ -203,10 +200,7 @@ class PearIPCServer extends ReadyResource {
           : null
       })
 
-      this[def.name] = api(
-        createMethod(() => this._rpc, commandId),
-        this
-      )
+      this[def.name] = api(createMethod(this._rpc, commandId), this)
     }
   }
 
