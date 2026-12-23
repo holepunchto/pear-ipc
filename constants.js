@@ -26,7 +26,8 @@ const ILLEGAL_METHODS = new Set([
   'opened',
   'close',
   'closing',
-  'closed'
+  'closed',
+  'supports'
 ])
 
 module.exports = {
